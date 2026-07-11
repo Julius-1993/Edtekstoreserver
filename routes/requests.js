@@ -56,7 +56,7 @@ router.post('/', protect, authorize('sales', 'admin'), async (req, res) => {
     const status = isDraft ? 'draft' : 'pending';
     const request = await Request.create({
       items: populatedItems, toOrganization, toDepartment,
-      priority: priority || 'medium', requestNotes, contactPerson,
+      priority: priority || 'SSS,JSS&PRY Only', requestNotes, contactPerson,
       contactPhone, contactEmail, deliveryAddress, expectedDeliveryDate,
       requestedBy: req.user._id, status,
       workflowLog: [{ stage: isDraft ? 'Draft Saved' : 'Request Submitted', status, performedBy: req.user._id, notes: requestNotes }]
@@ -310,7 +310,7 @@ router.post('/:id/resend-email', protect, authorize('storekeeper', 'technical', 
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// ── WAYBILL: generate shareable token ────────────────────────────────────────
+// ── WAYBILL: generate shareable token
 router.post('/:id/waybill', protect, authorize('storekeeper', 'technical', 'admin'), async (req, res) => {
   try {
     const request = await Request.findById(req.params.id)
