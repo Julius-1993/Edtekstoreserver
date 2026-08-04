@@ -55,7 +55,7 @@ const requestSchema = new mongoose.Schema({
     default: 'pending'
   },
 
-  priority: { type: String, enum: ['SSS&JSS Only', 'SSS,JSS&PRY Only', 'NUR&PRY Only', 'UNIVERSITY' , 'COMPANY'], default: 'SSS,JSS&PRY Only' },
+  priority: { type: String, enum: ['SSS & JSS Only', 'SSS,JSS & PRY Only', 'NUR & PRY Only', 'UNIVERSITY' , 'COMPANY'], default: 'SSS,JSS&PRY Only' },
 
   requestNotes:    String,
   approvalNotes:   String,
