@@ -37,7 +37,7 @@ const requestSchema = new mongoose.Schema({
   items: [requestItemSchema],
 
   toOrganization: { type: String, required: true, trim: true },
-  toDepartment:   { type: String, required: true, trim: true },
+  toDepartment:   { type: String, required: false, trim: true },
   deliveryAddress: String,
   contactPerson:   String,
   contactPhone:    String,
@@ -55,7 +55,7 @@ const requestSchema = new mongoose.Schema({
     default: 'pending'
   },
 
-  priority: { type: String, enum: ['SSS & JSS Only', 'SSS,JSS & PRY Only', 'NUR & PRY Only', 'UNIVERSITY' , 'COMPANY'], default: 'SSS,JSS&PRY Only' },
+  priority: { type: String, enum: ['SSS & JSS Only', 'SSS, JSS & PRY Only', 'JSS & PRY Only', 'NUR & PRY Only', 'UNIVERSITY' , 'COMPANY'], default: 'SSS, JSS & PRY Only' },
 
   requestNotes:    String,
   approvalNotes:   String,
