@@ -174,7 +174,8 @@ router.put('/users/:id/reset-password', protect, authorize('admin'), async (req,
     user.tempPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
     user.activityLog.push({ action: 'password_reset_link_issued', details: 'Secure password reset link issued by admin', timestamp: new Date() });
     await user.save();
-    const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
+    if (!process.env.FRONTEND_URL) return res.status(500).json({ success: false, message: 'FRONTEND_URL is not configured on the server' });
+    const resetUrl = `${process.env.FRONTEND_URL.replace(/\/$/, '')}/reset-password/${resetToken}`;
     await sendWelcomeEmail({ name: user.name, email: user.email, role: user.role, resetUrl, expiryHours: 72, isForgot: true });
     res.json({ success: true, message: 'Secure password reset link sent. It expires in 72 hours.' });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -183,33 +184,59 @@ router.put('/users/:id/reset-password', protect, authorize('admin'), async (req,
 // ─── FLAG / UNFLAG USER (admin) ───────────────────────────────────────────────
 router.put('/users/:id/flag', protect, authorize('admin'), async (req, res) => {
   try {
-    const { reason } = req.body;
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-    if (user._id.toString() === req.user._id.toString())
-      return res.status(400).json({ success: false, message: 'Cannot flag yourself' });
+    if (user._id.toString() === req.user._id.toString()) {
+      return res.status(400).json({ success: false, message: 'You cannot flag or unflag your own account' });
+    }
 
-    user.isFlagged  = !user.isFlagged;
-    user.flagReason = user.isFlagged ? reason : undefined;
-    user.flaggedAt  = user.isFlagged ? new Date() : undefined;
-    user.flaggedBy  = user.isFlagged ? req.user._id : undefined;
-    if (user.isFlagged) user.isActive = false;
-    user.activityLog.push({ action: user.isFlagged ? 'flagged' : 'unflagged', details: reason || '', timestamp: new Date() });
+    const shouldFlag = typeof req.body.isFlagged === 'boolean' ? req.body.isFlagged : !user.isFlagged;
+    const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+
+    if (shouldFlag && !user.isFlagged) {
+      if (!reason) return res.status(400).json({ success: false, message: 'A reason is required to flag a user' });
+      user.isActiveBeforeFlag = user.isActive !== false;
+      user.isFlagged = true;
+      user.isActive = false;
+      user.flagReason = reason;
+      user.flaggedAt = new Date();
+      user.flaggedBy = req.user._id;
+      user.activityLog.push({ action: 'flagged', details: reason, timestamp: new Date() });
+    } else if (!shouldFlag && user.isFlagged) {
+      // Restore the account's exact previous active/inactive state.
+      if (typeof user.isActiveBeforeFlag === 'boolean') user.isActive = user.isActiveBeforeFlag;
+      user.isFlagged = false;
+      user.flagReason = undefined;
+      user.flaggedAt = undefined;
+      user.flaggedBy = undefined;
+      user.isActiveBeforeFlag = undefined;
+      user.activityLog.push({ action: 'unflagged', details: 'Flag removed by administrator', timestamp: new Date() });
+    }
+
     await user.save();
-    res.json({ success: true, user: user.toJSON(), message: user.isFlagged ? 'User flagged' : 'User unflagged' });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+    res.json({ success: true, user: user.toJSON(), message: user.isFlagged ? 'User flagged and access blocked' : 'User unflagged' });
+  } catch (err) {
+    console.error('Flag/unflag user error:', err);
+    res.status(500).json({ success: false, message: 'Unable to update user flag' });
+  }
 });
 
 // ─── DELETE USER (admin) ──────────────────────────────────────────────────────
 router.delete('/users/:id', protect, authorize('admin'), async (req, res) => {
   try {
-    const user = await User.findById(req.params.id);
-    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-    if (user._id.toString() === req.user._id.toString())
-      return res.status(400).json({ success: false, message: 'Cannot delete yourself' });
-    await User.findByIdAndDelete(req.params.id);
-    res.json({ success: true, message: 'User deleted' });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID' });
+    }
+    if (req.params.id === req.user._id.toString()) {
+      return res.status(400).json({ success: false, message: 'You cannot delete your own account' });
+    }
+    const deletedUser = await User.findOneAndDelete({ _id: req.params.id });
+    if (!deletedUser) return res.status(404).json({ success: false, message: 'User not found or already deleted' });
+    res.json({ success: true, message: `User ${deletedUser.email} deleted successfully`, deletedUserId: deletedUser._id });
+  } catch (err) {
+    console.error('Delete user error:', err);
+    res.status(500).json({ success: false, message: 'Unable to delete user' });
+  }
 });
 
 // ─── SELF: Change own password (after temp password login) ───────────────────
@@ -236,22 +263,29 @@ router.put('/change-password', protect, async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// ─── PUBLIC: Forgot password ──────────────────────────────────────────────────
+// ─── PUBLIC: Forgot password (no login/token required) ────────────────────────
 router.post('/forgot-password', async (req, res) => {
   try {
-    const { email } = req.body;
-    const user = await User.findOne({ email });
-    if (!user) return res.json({ success: true, message: 'If that email exists, a reset link has been sent.' });
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!email) return res.status(400).json({ success: false, message: 'Email address is required' });
 
-    const resetToken  = crypto.randomBytes(32).toString('hex');
+    const user = await User.findOne({ email });
+    // Avoid revealing whether an address belongs to an account.
+    if (!user) return res.json({ success: true, message: 'If that email exists, a reset link has been sent.' });
+    if (!process.env.FRONTEND_URL) {
+      console.error('FRONTEND_URL is not configured');
+      return res.status(500).json({ success: false, message: 'Password reset is temporarily unavailable. Contact the system administrator.' });
+    }
+
+    const resetToken = crypto.randomBytes(32).toString('hex');
     const tokenHashed = crypto.createHash('sha256').update(resetToken).digest('hex');
-    user.resetPasswordToken  = tokenHashed;
+    user.resetPasswordToken = tokenHashed;
     user.resetPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
     user.isTempPassword = true;
-    user.tempPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72h
+    user.tempPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
     await user.save();
 
-    const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
+    const resetUrl = `${process.env.FRONTEND_URL.replace(/\/$/, '')}/reset-password/${resetToken}`;
     await sendWelcomeEmail({ name: user.name, email: user.email, password: null, role: user.role, resetUrl, expiryHours: 72, isForgot: true });
     res.json({ success: true, message: 'If that email exists, a reset link has been sent.' });
   } catch (err) {

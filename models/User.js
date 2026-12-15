@@ -21,6 +21,7 @@ const userSchema = new mongoose.Schema({
   phone:      { type: String, trim: true },
   isActive:   { type: Boolean, default: true },
   isFlagged:  { type: Boolean, default: false },
+  isActiveBeforeFlag: { type: Boolean, default: true },
   flagReason: String,
   flaggedAt:  Date,
   flaggedBy:  { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
