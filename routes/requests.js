@@ -3,18 +3,23 @@ const crypto = require('crypto');
 const Request = require('../models/Request');
 const Stock = require('../models/Stock');
 const { protect, authorize } = require('../middleware/auth');
-const { sendDeliveryConfirmationEmail, sendStatusEmail } = require('../utils/email');
+const { sendDeliveryConfirmationEmail, sendStatusEmail, sendWorkflowEmail } = require('../utils/email');
+const User = require('../models/User');
 
 const router = express.Router();
+const escapeRegex = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 //NON-PARAM ROUTES FIRST 
 
 // GET all requests
 router.get('/', protect, async (req, res) => {
   try {
-    const { status, page = 1, limit = 20 } = req.query;
+    const { status, page = 1, limit = 20, from, to, organization, q, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
     const query = {};
     if (status) query.status = status;
+    if (organization) query.toOrganization = { $regex: escapeRegex(organization), $options: 'i' };
+    if (from || to) query.createdAt = { ...(from ? { $gte: new Date(from) } : {}), ...(to ? { $lte: new Date(`${to}T23:59:59.999Z`) } : {}) };
+    if (q) { const matchedUsers = await User.find({ name: { $regex: escapeRegex(q), $options: 'i' } }).distinct('_id'); query.$or = [{ requestNumber: { $regex: escapeRegex(q), $options: 'i' } }, { toOrganization: { $regex: escapeRegex(q), $options: 'i' } }, { requestedBy: { $in: matchedUsers } }]; }
     if (req.user.role === 'sales') query.requestedBy = req.user._id;
     if (req.user.role === 'technical') {
       query.status = { $in: ['approved','processing','shipped','confirmed','completed'] };
@@ -23,8 +28,8 @@ router.get('/', protect, async (req, res) => {
     const requests = await Request.find(query)
       .populate('requestedBy', 'name email department')
       .populate('approvedBy technicalBy shippedBy', 'name email')
-      .sort({ createdAt: -1 })
-      .limit(parseInt(limit))
+      .sort({ [(['createdAt','updatedAt','requestNumber','toOrganization','status'].includes(sortBy) ? sortBy : 'createdAt')]: sortOrder === 'asc' ? 1 : -1 })
+      .limit(Math.min(100, Math.max(1, parseInt(limit))))
       .skip((parseInt(page) - 1) * parseInt(limit));
     res.json({ success: true, requests, total, pages: Math.ceil(total / limit) });
   } catch (err) {
@@ -63,6 +68,11 @@ router.post('/', protect, authorize('sales', 'admin'), async (req, res) => {
     });
 
     await request.populate('requestedBy', 'name email department');
+    if (!isDraft) {
+      const recipients = await User.find({ role: { $in: ['storekeeper', 'admin'] }, isActive: true }).select('email');
+      const link = `${process.env.FRONTEND_URL}/requests/${request._id}`;
+      await Promise.allSettled(recipients.map(u => sendWorkflowEmail({ recipientEmail: u.email, subject: `New order ${request.requestNumber} requires review`, title: 'A new order has been placed', details: [`Order ID: ${request.requestNumber}`, `School / Company: ${request.toOrganization}`, `Items: ${request.items.map(i => `${i.name} (${i.serialNumber}) × ${i.quantityRequested}`).join(', ')}`, `Requested by: ${req.user.name}`], link })));
+    }
     res.status(201).json({ success: true, request });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -94,6 +104,9 @@ router.put('/bulk/approve', protect, authorize('storekeeper', 'admin'), async (r
           request.status = 'approved'; request.approvedBy = req.user._id; request.approvedAt = new Date();
           request.workflowLog.push({ stage:'Approved (Bulk)', status:'approved', performedBy:req.user._id });
           try { await sendStatusEmail({ recipientEmail:request.requestedBy.email, subject:`Request #${request.requestNumber} — Approved`, message:`Your request <strong>#${request.requestNumber}</strong> to <strong>${request.toOrganization}</strong> has been <span style="color:#16a34a;font-weight:700;">approved</span> and forwarded to the Technical Team.`, requestNumber:request.requestNumber }); } catch(e){}
+          const techs = await User.find({ role: 'technical', isActive: true }).select('email');
+          const link = `${process.env.FRONTEND_URL}/requests/${request._id}`;
+          await Promise.allSettled(techs.map(u => sendWorkflowEmail({ recipientEmail: u.email, subject: `Waiting order ${request.requestNumber} — technical processing`, title: 'A new approved order is waiting for Technical', details: [`Order ID: ${request.requestNumber}`, `School / Company: ${request.toOrganization}`, `Items: ${request.items.map(i => `${i.name} (${i.serialNumber}) × ${i.quantityApproved}`).join(', ')}`], link })));
         } else {
           request.status = 'rejected'; request.rejectionReason = rejectionReason; request.approvedBy = req.user._id;
           request.workflowLog.push({ stage:'Rejected (Bulk)', status:'rejected', performedBy:req.user._id, notes:rejectionReason });
@@ -214,6 +227,9 @@ router.put('/:id/approve', protect, authorize('storekeeper', 'admin'), async (re
       request.approvedBy = req.user._id; request.approvedAt = new Date();
       request.workflowLog.push({ stage:'Approved', status:'approved', performedBy:req.user._id, notes:approvalNotes });
       try { await sendStatusEmail({ recipientEmail:request.requestedBy.email, subject:`Request #${request.requestNumber} — Approved ✅`, message:`Your request <strong>#${request.requestNumber}</strong> to <strong>${request.toOrganization}</strong> has been <span style="color:#16a34a;font-weight:700;">approved</span>.<br><br>It has been forwarded to the Technical Team for processing.`, requestNumber:request.requestNumber }); } catch(e){ console.error('Email:', e.message); }
+      const techs = await User.find({ role: 'technical', isActive: true }).select('email');
+      const link = `${process.env.FRONTEND_URL}/requests/${request._id}`;
+      await Promise.allSettled(techs.map(u => sendWorkflowEmail({ recipientEmail: u.email, subject: `Waiting order ${request.requestNumber} — technical processing`, title: 'A new approved order is waiting for Technical', details: [`Order ID: ${request.requestNumber}`, `School / Company: ${request.toOrganization}`, `Items: ${request.items.map(i => `${i.name} (${i.serialNumber}) × ${i.quantityApproved}`).join(', ')}`], link })));
     }
     await request.save();
     res.json({ success: true, request });

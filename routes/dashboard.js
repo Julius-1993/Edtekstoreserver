@@ -1,11 +1,17 @@
 const express = require('express');
 const Stock = require('../models/Stock');
 const Request = require('../models/Request');
+const Return = require('../models/Return');
 const { protect } = require('../middleware/auth');
 const router = express.Router();
 
 router.get('/', protect, async (req, res) => {
   try {
+    const [repairTotal, repairSentOut, repairUnderRepair] = await Promise.all([
+      Return.countDocuments({ returnType: 'repair', isDeleted: { $ne: true } }),
+      Return.countDocuments({ returnType: 'repair', status: 'sent_out', isDeleted: { $ne: true } }),
+      Return.countDocuments({ returnType: 'repair', status: { $in: ['waiting', 'accepted', 'under_repair', 'fully_repaired'] }, isDeleted: { $ne: true } })
+    ]);
     const [
       totalStock, inStock, lowStock, outOfStock,
       draft, pending, approved, processing, shipped, confirmed, completed, rejected,
@@ -36,7 +42,8 @@ router.get('/', protect, async (req, res) => {
       success: true,
       stats: {
         stock: { total: totalStock, inStock, lowStock, outOfStock },
-        requests: { draft, pending, approved, processing, shipped, confirmed, completed, rejected }
+        requests: { draft, pending, approved, processing, shipped, confirmed, completed, rejected },
+        repairs: { total: repairTotal, sentOut: repairSentOut, underRepair: repairUnderRepair }
       },
       categoryBreakdown,
       recentRequests,

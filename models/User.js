@@ -30,12 +30,12 @@ const userSchema = new mongoose.Schema({
   activityLog: [activitySchema],
 
   // Temporary password system
-  isTempPassword:     { type: Boolean, default: false },   // still on first-time temp password
-  tempPasswordExpiry: Date,                                 // 48hrs from account creation
+  isTempPassword:     { type: Boolean, default: false },   // user must complete secure password setup
+  tempPasswordExpiry: Date,                                 // 72 hours from setup/reset link issuance
 
   // Password reset link
   resetPasswordToken:  String,
-  resetPasswordExpiry: Date   // admin resend = 24h, forgot = 1h
+  resetPasswordExpiry: Date   // all password setup/reset links expire after 72 hours
 }, { timestamps: true });
 
 userSchema.pre('save', async function (next) {
@@ -51,6 +51,7 @@ userSchema.methods.comparePassword = async function (candidate) {
 userSchema.methods.toJSON = function () {
   const obj = this.toObject();
   delete obj.password;
+  delete obj.resetPasswordToken;
   return obj;
 };
 

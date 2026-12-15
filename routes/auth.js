@@ -3,7 +3,7 @@ const jwt     = require('jsonwebtoken');
 const crypto  = require('crypto');
 const User    = require('../models/User');
 const { protect, authorize } = require('../middleware/auth');
-const { sendStatusEmail, sendWelcomeEmail } = require('../utils/email');
+const { sendWelcomeEmail } = require('../utils/email');
 
 const router  = express.Router();
 const signToken = (id) => jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE || '7d' });
@@ -12,8 +12,8 @@ const signToken = (id) => jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: 
 router.post('/create-user', protect, authorize('admin'), async (req, res) => {
   try {
     const { name, email, password, role, department, phone } = req.body;
-    if (!name || !email || !password || !role)
-      return res.status(400).json({ success: false, message: 'Name, email, password and role are required' });
+    if (!name || !email || !role)
+      return res.status(400).json({ success: false, message: 'Name, email and role are required' });
 
     const existing = await User.findOne({ email });
     if (existing) return res.status(400).json({ success: false, message: 'Email already registered' });
@@ -23,10 +23,10 @@ router.post('/create-user', protect, authorize('admin'), async (req, res) => {
     const tokenHashed = crypto.createHash('sha256').update(resetToken).digest('hex');
 
     const user = await User.create({
-      name, email, password, role, department, phone,
+      name, email, password: password || crypto.randomBytes(24).toString('hex'), role, department, phone,
       createdBy:         req.user._id,
       isTempPassword:    true,
-      tempPasswordExpiry: new Date(Date.now() + 48 * 60 * 60 * 1000), // temp pwd valid 48h
+      tempPasswordExpiry: new Date(Date.now() + 72 * 60 * 60 * 1000), // setup window: 72h
       resetPasswordToken:  tokenHashed,
       resetPasswordExpiry: new Date(Date.now() + 72 * 60 * 60 * 1000)  // reset link valid 72h
     });
@@ -34,7 +34,7 @@ router.post('/create-user', protect, authorize('admin'), async (req, res) => {
     const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
 
     try {
-      await sendWelcomeEmail({ name, email, password, role, resetUrl, expiryHours: 72 });
+      await sendWelcomeEmail({ name, email, role, resetUrl, expiryHours: 72 });
     } catch (e) { console.error('Welcome email error:', e.message); }
 
     res.status(201).json({ success: true, user });
@@ -44,7 +44,7 @@ router.post('/create-user', protect, authorize('admin'), async (req, res) => {
   }
 });
 
-// ADMIN: Resend reset link (new link, valid 24h)
+// ADMIN: Resend secure password setup link (72h)
 router.post('/users/:id/resend-reset', protect, authorize('admin'), async (req, res) => {
   try {
     const user = await User.findById(req.params.id);
@@ -54,7 +54,9 @@ router.post('/users/:id/resend-reset', protect, authorize('admin'), async (req, 
     const tokenHashed = crypto.createHash('sha256').update(resetToken).digest('hex');
 
     user.resetPasswordToken  = tokenHashed;
-    user.resetPasswordExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    user.resetPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    user.isTempPassword = true;
+    user.tempPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
     await user.save();
 
     const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
@@ -62,14 +64,14 @@ router.post('/users/:id/resend-reset', protect, authorize('admin'), async (req, 
     await sendWelcomeEmail({
       name: user.name,
       email: user.email,
-      password: null, // don't re-show temp password
+      password: null,
       role: user.role,
       resetUrl,
-      expiryHours: 24,
-      isResend: true
+      expiryHours: 72,
+      isForgot: true
     });
 
-    res.json({ success: true, message: 'Reset link resent (valid 24h)' });
+    res.json({ success: true, message: 'Secure reset link sent (valid 72h)' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -87,7 +89,7 @@ router.post('/login', async (req, res) => {
     if (!user.isActive) return res.status(401).json({ success: false, message: 'Account deactivated. Contact admin.' });
     if (user.isFlagged)  return res.status(401).json({ success: false, message: 'Account flagged. Contact admin.' });
 
-    // Block login if temp password has expired (48h window passed without resetting)
+    // Block login if temp password has expired (72h setup window passed without resetting)
     if (user.isTempPassword && user.tempPasswordExpiry && new Date() > user.tempPasswordExpiry) {
       return res.status(401).json({
         success: false,
@@ -163,32 +165,18 @@ router.put('/users/:id', protect, authorize('admin'), async (req, res) => {
 // ─── ADMIN RESET USER PASSWORD ────────────────────────────────────────────────
 router.put('/users/:id/reset-password', protect, authorize('admin'), async (req, res) => {
   try {
-    const { newPassword } = req.body;
-    if (!newPassword || newPassword.length < 6)
-      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters' });
-
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-
-    user.password        = newPassword;
-    user.isTempPassword  = true;
-    user.tempPasswordExpiry = new Date(Date.now() + 48 * 60 * 60 * 1000);
-    user.activityLog.push({ action: 'password_reset', details: 'Password reset by admin', timestamp: new Date() });
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    user.resetPasswordToken = crypto.createHash('sha256').update(resetToken).digest('hex');
+    user.resetPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    user.isTempPassword = true;
+    user.tempPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    user.activityLog.push({ action: 'password_reset_link_issued', details: 'Secure password reset link issued by admin', timestamp: new Date() });
     await user.save();
-
-    try {
-      await sendWelcomeEmail({
-        name: user.name,
-        email: user.email,
-        password: newPassword,
-        role: user.role,
-        resetUrl: null,
-        isResend: false,
-        isAdminReset: true
-      });
-    } catch (e) { console.error('Reset email error:', e.message); }
-
-    res.json({ success: true, message: 'Password reset. User notified by email.' });
+    const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
+    await sendWelcomeEmail({ name: user.name, email: user.email, role: user.role, resetUrl, expiryHours: 72, isForgot: true });
+    res.json({ success: true, message: 'Secure password reset link sent. It expires in 72 hours.' });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
@@ -258,11 +246,13 @@ router.post('/forgot-password', async (req, res) => {
     const resetToken  = crypto.randomBytes(32).toString('hex');
     const tokenHashed = crypto.createHash('sha256').update(resetToken).digest('hex');
     user.resetPasswordToken  = tokenHashed;
-    user.resetPasswordExpiry = new Date(Date.now() + 60 * 60 * 1000); // 1h
+    user.resetPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    user.isTempPassword = true;
+    user.tempPasswordExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72h
     await user.save();
 
     const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
-    await sendWelcomeEmail({ name: user.name, email: user.email, password: null, role: user.role, resetUrl, expiryHours: 1, isForgot: true });
+    await sendWelcomeEmail({ name: user.name, email: user.email, password: null, role: user.role, resetUrl, expiryHours: 72, isForgot: true });
     res.json({ success: true, message: 'If that email exists, a reset link has been sent.' });
   } catch (err) {
     console.error('Forgot password error:', err.message);
@@ -296,20 +286,6 @@ router.post('/reset-password/:token', async (req, res) => {
   }
 });
 
-router.get('/test-email', async (req, res) => {
-  try {
-    await transporter.sendMail({
-      from: process.env.EMAIL_FROM,
-      to: 'aakojuliusoluwanifemi@gmail.com',
-      subject: 'Brevo Test',
-      text: 'Brevo SMTP is working'
-    });
 
-    res.send('Email sent');
-  } catch (err) {
-    console.error(err);
-    res.status(500).send(err.message);
-  }
-});
 
 module.exports = router;

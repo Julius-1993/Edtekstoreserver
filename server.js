@@ -20,6 +20,7 @@ app.use('/api/stock', require('./routes/stock'));
 app.use('/api/requests', require('./routes/requests'));
 app.use('/api/deliveries', require('./routes/delivery'));
 app.use('/api/dashboard', require('./routes/dashboard'));
+app.use('/api/returns', require('./routes/returns'));
 
 // Public waybill endpoint (no auth needed for printing)
 app.get('/api/waybill/:token', async (req, res) => {
@@ -38,7 +39,7 @@ app.get('/api/waybill/:token', async (req, res) => {
 app.get('/api/health', (req, res) => res.json({ status: 'OK', timestamp: new Date() }));
 
 // Test email route
-app.get('/api/test-email', async (req, res) => {
+app.get('/api/test-email', require('./middleware/auth').protect, require('./middleware/auth').authorize('admin'), async (req, res) => {
   const { sendStatusEmail } = require('./utils/email');
   try {
     await sendStatusEmail({
