@@ -10,7 +10,7 @@ const access = authorize('admin', 'storekeeper', 'sales');
 const technicalAccess = authorize('admin', 'technical');
 const populated = q => q.populate('receivedBy acceptedBy', 'name email role').populate('reports.performedBy auditTrail.performedBy', 'name email');
 
-router.get('/stats', protect, access, async (req, res) => {
+router.get('/stats', protect, authorize('admin', 'storekeeper', 'sales', 'technical'), async (req, res) => {
   try {
     const [totalRepair, sentOut, underRepair] = await Promise.all([
       Return.countDocuments({ returnType: 'repair', isDeleted: { $ne: true } }),
@@ -20,12 +20,18 @@ router.get('/stats', protect, access, async (req, res) => {
     res.json({ success: true, stats: { totalRepair, sentOut, underRepair } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
-router.get('/', protect, access, async (req, res) => {
+router.get('/', protect, authorize('admin', 'storekeeper', 'sales', 'technical'), async (req, res) => {
   try {
     const { status, returnType, q, page = 1, limit = 20 } = req.query;
     const filter = { isDeleted: { $ne: true } };
+    // Technical staff must only see repair returns. Other roles retain the
+    // existing ability to filter between loan and repair returns.
+    if (req.user.role === 'technical') {
+      filter.returnType = 'repair';
+    } else if (returnType) {
+      filter.returnType = returnType;
+    }
     if (status) filter.status = status;
-    if (returnType) filter.returnType = returnType;
     if (q) filter.$or = [{ itemName: { $regex: escapeRegex(q), $options: 'i' } }, { serialNumber: { $regex: escapeRegex(q), $options: 'i' } }, { organization: { $regex: escapeRegex(q), $options: 'i' } }];
     const total = await Return.countDocuments(filter);
     const rows = await populated(Return.find(filter).sort({ createdAt: -1 }).skip((Math.max(1, +page) - 1) * Math.min(100, +limit)).limit(Math.min(100, +limit)));
