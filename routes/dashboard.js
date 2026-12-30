@@ -29,7 +29,7 @@ router.get('/', protect, async (req, res) => {
       Request.countDocuments({ status: 'confirmed' }),
       Request.countDocuments({ status: 'completed' }),
       Request.countDocuments({ status: 'rejected' }),
-      Request.find().sort({ createdAt: -1 }).limit(6).populate('requestedBy', 'name'),
+      Request.find().sort({ createdAt: -1 }).limit(6).populate('requestedBy', 'name email role').populate({ path: 'workflowLog.performedBy', select: 'name email role' }),
       Stock.find().sort({ createdAt: -1 }).limit(6).populate('createdBy', 'name')
     ]);
 

@@ -64,6 +64,14 @@ const requestSchema = new mongoose.Schema({
   shippingNotes:   String,
   deliveryNotes:   String,
   missingItemsNote: String,
+  // Separate receipt workflow for items reported missing during the original delivery.
+  missingItemsDispatchNotes: String,
+  missingItemsDispatchedAt: Date,
+  missingItemsDispatchedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  missingItemsConfirmationToken: String,
+  missingItemsConfirmationTokenExpiry: Date,
+  missingItemsConfirmedAt: Date,
+  missingItemsConfirmedBy: String,
 
   expectedDeliveryDate:  Date,
   approvedAt:            Date,

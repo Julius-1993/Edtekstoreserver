@@ -49,6 +49,57 @@ router.post('/confirm/:token', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
+// Public: verify the separate outstanding-items receipt link.
+router.get('/confirm-missing-items/:token', async (req, res) => {
+  try {
+    const request = await Request.findOne({
+      missingItemsConfirmationToken: req.params.token,
+      missingItemsConfirmationTokenExpiry: { $gt: new Date() }
+    });
+    if (!request) return res.status(400).json({ success: false, message: 'Link invalid or expired' });
+    if (request.missingItemsConfirmedAt) return res.status(400).json({ success: false, message: 'Outstanding items have already been confirmed' });
+    res.json({ success: true, request: {
+      requestNumber: request.requestNumber,
+      toOrganization: request.toOrganization,
+      missingItemsNote: request.missingItemsNote,
+      missingItemsDispatchNotes: request.missingItemsDispatchNotes,
+      missingItemsDispatchedAt: request.missingItemsDispatchedAt
+    }});
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+// Public: receiver confirms physical receipt of the outstanding items.
+router.post('/confirm-missing-items/:token', async (req, res) => {
+  try {
+    const confirmedBy = String(req.body.confirmedBy || '').trim();
+    if (!confirmedBy) return res.status(400).json({ success: false, message: 'Your full name is required' });
+    const request = await Request.findOne({
+      missingItemsConfirmationToken: req.params.token,
+      missingItemsConfirmationTokenExpiry: { $gt: new Date() }
+    });
+    if (!request) return res.status(400).json({ success: false, message: 'Link invalid or expired' });
+    if (request.missingItemsConfirmedAt) return res.status(400).json({ success: false, message: 'Outstanding items have already been confirmed' });
+    if (!request.missingItemsDispatchedAt) return res.status(400).json({ success: false, message: 'No outstanding-items dispatch has been recorded' });
+    request.missingItemsConfirmedAt = new Date();
+    request.missingItemsConfirmedBy = confirmedBy;
+    request.missingItemsConfirmationToken = undefined;
+    request.missingItemsConfirmationTokenExpiry = undefined;
+    request.workflowLog.push({ stage: 'Outstanding Items Receipt Confirmed', status: request.status, notes: `Outstanding items confirmed received by ${confirmedBy}` });
+    await request.save();
+
+    const recipients = await require('../models/User').find({ role: { $in: ['admin', 'storekeeper'] }, isActive: true }).select('email');
+    const { sendStatusEmail } = require('../utils/email');
+    const notice = `Outstanding items for request <strong>#${request.requestNumber}</strong> to <strong>${request.toOrganization}</strong> were confirmed received by <strong>${confirmedBy}</strong>. The request can now proceed to completion.`;
+    await Promise.all(recipients.filter(u => u.email).map(u => sendStatusEmail({ recipientEmail: u.email, subject: `Outstanding Items Received — ${request.requestNumber}`, message: notice, requestNumber: request.requestNumber }).catch(e => console.error('Missing-items receipt notification failed:', e.message))));
+    res.json({ success: true, message: 'Outstanding items receipt confirmed', request: {
+      requestNumber: request.requestNumber,
+      toOrganization: request.toOrganization,
+      missingItemsConfirmedAt: request.missingItemsConfirmedAt,
+      missingItemsConfirmedBy: request.missingItemsConfirmedBy
+    }});
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
 // Protected: list deliveries
 router.get('/', protect, async (req, res) => {
   try {
